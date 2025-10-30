@@ -1,0 +1,1773 @@
+# -*- coding: utf-8 -*-
+"""
+PSmile - расширенный инструмент (ИСПРАВЛЕННАЯ ВЕРСИЯ)
+Author: MrMaksimPris (improved by Claude)
+"""
+
+import sys, os, shutil, subprocess, threading, ctypes, json, time, webbrowser, zipfile, tarfile, locale
+from pathlib import Path
+
+# Optional libs
+try:
+    import winreg
+except Exception:
+    winreg = None
+
+try:
+    import requests
+except Exception:
+    requests = None
+
+try:
+    import py7zr
+    PY7ZR_AVAILABLE = True
+except Exception:
+    PY7ZR_AVAILABLE = False
+
+try:
+    from mistralai import Mistral
+    MISTRAL_AVAILABLE = True
+except Exception:
+    MISTRAL_AVAILABLE = False
+
+try:
+    import psutil
+    PSUTIL_AVAILABLE = True
+except ImportError:
+    PSUTIL_AVAILABLE = False
+
+DEFAULT_MISTRAL_API_KEY = "ems748KiRxTQpa0V1vxIdziHioHg51QG"
+APP_TITLE = "PSmile - Utility Pro"
+
+from PySide6.QtWidgets import (
+    QApplication, QWidget, QMainWindow, QVBoxLayout, QHBoxLayout, QListWidget, QPushButton,
+    QLabel, QTextEdit, QLineEdit, QMessageBox, QFileSystemModel, QTreeView, QInputDialog,
+    QMenu, QTabWidget, QFileDialog, QListWidgetItem, QProgressBar, QFrame, QComboBox, QToolBar,
+    QTableWidget, QTableWidgetItem, QHeaderView, QSplitter
+)
+from PySide6.QtCore import Qt, QUrl, Signal, QObject, QTimer
+from PySide6.QtGui import QDesktopServices, QAction, QIcon
+
+# WebEngine для встроенного браузера
+try:
+    from PySide6.QtWebEngineWidgets import QWebEngineView
+    WEBENGINE_AVAILABLE = True
+except Exception:
+    WEBENGINE_AVAILABLE = False
+
+PROGRAMS_CONFIG = {
+    'Process Explorer': {'url': 'https://download.sysinternals.com/files/ProcessExplorer.zip', 'launch': 'procexp.exe', 'zip': True},
+    'Everything': {'url': 'https://www.voidtools.com/Everything-1.4.1.1029.x64.zip', 'launch': 'Everything.exe', 'zip': True},
+    'Notepad++': {'url': 'https://github.com/notepad-plus-plus/notepad-plus-plus/releases/download/v8.6.4/npp.8.6.4.portable.x64.zip', 'launch': 'notepad++.exe', 'zip': True},
+    'SimpleUnlocker': {'url': 'https://simpleunlocker.ds1nc.ru/release/simpleunlocker_release-u.zip', 'launch': 'SU.exe', 'zip': True},
+    '7-Zip': {'url': 'https://www.7-zip.org/a/7z2407-x64.exe', 'launch': '7z2407-x64.exe', 'zip': False},
+    'Autoruns': {'url': 'https://download.sysinternals.com/files/Autoruns.zip', 'launch': 'Autoruns64.exe', 'zip': True},
+    'CCleaner': {'url': 'https://download.ccleaner.com/portable/ccsetup615.zip', 'launch': 'CCleaner64.exe', 'zip': True},
+    'Sumatra PDF': {'url': 'https://www.sumatrapdfreader.org/dl/rel/3.5.2/SumatraPDF-3.5.2-64.zip', 'launch': 'SumatraPDF.exe', 'zip': True},
+    'VLC Player': {'url': 'https://get.videolan.org/vlc/3.0.20/win64/vlc-3.0.20-win64.zip', 'launch': 'vlc.exe', 'zip': True},
+    'CPU-Z': {'url': 'https://download.cpuid.com/cpu-z/cpu-z_2.10-ru.zip', 'launch': 'cpuz_x64.exe', 'zip': True},
+    'GPU-Z': {'url': 'https://techpowerup.com/download/techpowerup-gpu-z/', 'launch': 'GPU-Z.exe', 'zip': True},
+    'HWMonitor': {'url': 'https://www.cpuid.com/softwares/hwmonitor/versions/hwmonitor_1.53.zip', 'launch': 'HWMonitor.exe', 'zip': True},
+    'Recuva': {'url': 'https://download.ccleaner.com/portable/rcsetup615.zip', 'launch': 'Recuva64.exe', 'zip': True},
+    'BleachBit': {'url': 'https://download.bleachbit.org/BleachBit-4.6.0-portable.zip', 'launch': 'bleachbit.exe', 'zip': True},
+    'Rufus': {'url': 'https://github.com/pbatard/rufus/releases/download/v4.4/rufus-4.4p.exe', 'launch': 'rufus-4.4p.exe', 'zip': False},
+    'TeamViewer': {'url': 'https://download.teamviewer.com/download/TeamViewerPortable.zip', 'launch': 'TeamViewer.exe', 'zip': True},
+}
+PROGRAMS_DIR = os.path.join(str(Path.home()), 'PSmile_Programs')
+os.makedirs(PROGRAMS_DIR, exist_ok=True)
+
+def is_windows():
+    return sys.platform.startswith('win')
+
+def is_admin():
+    if not is_windows():
+        return False
+    try:
+        return ctypes.windll.shell32.IsUserAnAdmin()
+    except Exception:
+        return False
+
+if is_windows() and not is_admin():
+    try:
+        params = ' '.join([f'"{a}"' for a in sys.argv])
+        ctypes.windll.shell32.ShellExecuteW(None, 'runas', sys.executable, params, None, 1)
+        sys.exit(0)
+    except Exception:
+        pass
+
+def hive_short(hive):
+    if hive == winreg.HKEY_LOCAL_MACHINE: return 'HKLM'
+    if hive == winreg.HKEY_CURRENT_USER: return 'HKCU'
+    return 'HKCR'
+
+def backup_registry_key(hive, path, out_file):
+    if not is_windows():
+        return False, 'Not Windows'
+    try:
+        full = f"{hive_short(hive)}\\{path}"
+        cmd = ['reg', 'export', full, out_file, '/y']
+        subprocess.check_output(cmd, stderr=subprocess.STDOUT, shell=False)
+        return True, None
+    except Exception as e:
+        return False, str(e)
+
+def delete_registry_value(hive, path, name):
+    if not is_windows() or winreg is None:
+        return False, 'Not Windows or winreg missing'
+    try:
+        with winreg.OpenKey(hive, path, 0, winreg.KEY_SET_VALUE) as k:
+            winreg.DeleteValue(k, name)
+        return True, None
+    except Exception as e:
+        try:
+            full = f"{hive_short(hive)}\\{path}"
+            cmd = ['reg', 'delete', full, '/v', name, '/f']
+            subprocess.check_output(cmd, stderr=subprocess.STDOUT, shell=False)
+            return True, None
+        except Exception as e2:
+            return False, f"winreg error: {e}; reg.exe error: {e2}"
+
+def set_registry_value(hive, path, name, value):
+    """Новая функция для изменения значения в реестре"""
+    if not is_windows() or winreg is None:
+        return False, 'Not Windows or winreg missing'
+    try:
+        with winreg.OpenKey(hive, path, 0, winreg.KEY_SET_VALUE) as k:
+            winreg.SetValueEx(k, name, 0, winreg.REG_SZ, value)
+        return True, None
+    except Exception as e:
+        return False, str(e)
+
+def get_startup_folder_paths():
+    res = []
+    if is_windows():
+        appdata = os.getenv('APPDATA')
+        local = os.getenv('LOCALAPPDATA')
+        progdata = os.getenv('PROGRAMDATA')
+        if appdata: res.append(('CurrentUser', os.path.join(appdata, r'Microsoft\Windows\Start Menu\Programs\Startup')))
+        if local: res.append(('LocalUser', os.path.join(local, r'Microsoft\Windows\Start Menu\Programs\Startup')))
+        if progdata: res.append(('AllUsers', os.path.join(progdata, r'Microsoft\Windows\Start Menu\Programs\Startup')))
+    return [(n,p) for n,p in res if os.path.exists(p)]
+
+def read_autorun_registry():
+    out = {}
+    if not is_windows() or winreg is None:
+        return out
+    keys = {
+        'Run (HKCU)': (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run"),
+        'Run (HKLM)': (winreg.HKEY_LOCAL_MACHINE, r"Software\Microsoft\Windows\CurrentVersion\Run"),
+        'RunOnce (HKLM)': (winreg.HKEY_LOCAL_MACHINE, r"Software\Microsoft\Windows\CurrentVersion\RunOnce"),
+        'RunOnce (HKCU)': (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\RunOnce"),
+        'Winlogon (HKLM)': (winreg.HKEY_LOCAL_MACHINE, r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon"),
+        'Policies Run (HKLM)': (winreg.HKEY_LOCAL_MACHINE, r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\Run"),
+        'StartupApproved (HKCU)': (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"),
+        'AppInit_DLLs (HKLM)': (winreg.HKEY_LOCAL_MACHINE, r"Software\Microsoft\Windows\CurrentVersion\AppInit_DLLs"),
+    }
+    for name,(h,p) in keys.items():
+        try:
+            with winreg.OpenKey(h, p, 0, winreg.KEY_READ) as k:
+                vals = {}
+                i = 0
+                try:
+                    while True:
+                        nm, val, vt = winreg.EnumValue(k, i)
+                        vals[nm] = val
+                        i += 1
+                except OSError:
+                    pass
+            out[name] = (h, p, vals)
+        except Exception:
+            out[name] = (h, p, None)
+    return out
+
+def query_schtasks():
+    if not is_windows():
+        return "Not Windows"
+    try:
+        out_bytes = subprocess.check_output(["schtasks", "/Query", "/FO", "LIST", "/V"], stderr=subprocess.STDOUT, shell=False)
+        try:
+            text = out_bytes.decode('cp866', errors='replace')
+        except Exception:
+            text = out_bytes.decode(locale.getpreferredencoding(False), errors='replace')
+        return text
+    except Exception as e:
+        return f"Error querying schtasks: {e}"
+
+class ProgressSignals(QObject):
+    progress = Signal(int, int)
+    finished = Signal(str)
+
+class FloatingProgress(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent, Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setFixedSize(300, 70)
+        self.bar = QProgressBar()
+        self.bar.setRange(0,100)
+        self.lbl = QLabel("Загрузка...")
+        fr = QVBoxLayout(self)
+        fr.setContentsMargins(8,8,8,8)
+        fr.addWidget(self.lbl)
+        fr.addWidget(self.bar)
+        self.hide()
+
+    def update_pos(self, mainwin):
+        if mainwin is None: return
+        # Позиция справа снизу
+        geom = mainwin.geometry()
+        x = geom.x() + geom.width() - self.width() - 20  # 20px от правого края
+        y = geom.y() + geom.height() - self.height() - 20  # 20px от нижнего края
+        self.move(x, y)
+
+    def show_progress(self):
+        self.show()
+        self.raise_()  # Поверх всех окон
+
+class FileManagerWidget(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(5, 5, 5, 5)
+        self.model = QFileSystemModel()
+        self.model.setRootPath(str(Path.home()))
+        self.tree = QTreeView()
+        self.tree.setModel(self.model)
+        self.tree.setRootIndex(self.model.index(str(Path.home())))
+        self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self.on_context_menu)
+        layout.addWidget(self.tree)
+
+    def on_context_menu(self, pos):
+        idx = self.tree.indexAt(pos)
+        if not idx.isValid(): return
+        menu = QMenu()
+        a_open = menu.addAction('Open')
+        a_newf = menu.addAction('New file')
+        a_newd = menu.addAction('New folder')
+        a_ren = menu.addAction('Rename')
+        a_del = menu.addAction('Delete')
+        a_copy = menu.addAction('Copy path')
+        act = menu.exec_(self.tree.viewport().mapToGlobal(pos))
+        path = self.model.filePath(idx)
+        if act == a_open:
+            if os.path.isdir(path): self.tree.setRootIndex(self.model.index(path))
+            else: QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+        elif act == a_newf:
+            name,ok = QInputDialog.getText(self,'New file','File name:')
+            if ok and name: open(os.path.join(path if os.path.isdir(path) else os.path.dirname(path), name),'w').close()
+        elif act == a_newd:
+            name,ok = QInputDialog.getText(self,'New folder','Folder name:')
+            if ok and name: os.makedirs(os.path.join(path if os.path.isdir(path) else os.path.dirname(path), name), exist_ok=True)
+        elif act == a_ren:
+            name,ok = QInputDialog.getText(self,'Rename','New name:')
+            if ok and name: os.rename(path, os.path.join(os.path.dirname(path), name))
+        elif act == a_del:
+            try:
+                if os.path.isdir(path): shutil.rmtree(path)
+                else: os.remove(path)
+            except Exception as e: QMessageBox.critical(self,'Error',str(e))
+        elif act == a_copy:
+            QApplication.clipboard().setText(path)
+
+class ProgramsWidget(QWidget):
+    def __init__(self, mainwin=None):
+        super().__init__(mainwin)
+        self.mainwin = mainwin
+        self.progress_signals = ProgressSignals()
+        self.floating = FloatingProgress(mainwin)
+        self.progress_signals.progress.connect(self._on_progress)
+        self.progress_signals.finished.connect(self._on_finished)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(5, 5, 5, 5)
+        self.list = QListWidget()
+        for name in PROGRAMS_CONFIG.keys():
+            self.list.addItem(name)
+        h = QHBoxLayout()
+        self.btn_download = QPushButton('📥 Скачать')
+        self.btn_download.clicked.connect(self.start_download)
+        self.btn_run = QPushButton('▶ Запустить')
+        self.btn_run.clicked.connect(self.run_selected)
+        self.btn_open = QPushButton('📁 Открыть папку')
+        self.btn_open.clicked.connect(self.open_folder)
+        h.addWidget(self.btn_download); h.addWidget(self.btn_run); h.addWidget(self.btn_open)
+        layout.addWidget(self.list)
+        layout.addLayout(h)
+        
+        # Добавляем кнопку для пользовательских программ
+        h2 = QHBoxLayout()
+        self.btn_add_custom = QPushButton('➕ Добавить свою программу')
+        self.btn_add_custom.clicked.connect(self.add_custom_program)
+        self.btn_remove_custom = QPushButton('🗑 Удалить свою программу')
+        self.btn_remove_custom.clicked.connect(self.remove_custom_program)
+        h2.addWidget(self.btn_add_custom)
+        h2.addWidget(self.btn_remove_custom)
+        layout.addLayout(h2)
+        
+        self.log = QTextEdit(); self.log.setReadOnly(True)
+        layout.addWidget(self.log)
+        
+        # Загружаем пользовательские программы
+        self.custom_programs = self.load_custom_programs()
+        self.refresh_program_list()
+
+    def load_custom_programs(self):
+        """Загрузка пользовательских программ из JSON"""
+        config_file = os.path.join(PROGRAMS_DIR, 'custom_programs.json')
+        if os.path.exists(config_file):
+            try:
+                with open(config_file, 'r', encoding='utf-8') as f:
+                    return json.load(f)
+            except Exception as e:
+                self.logmsg(f'Ошибка загрузки пользовательских программ: {e}')
+        return {}
+
+    def save_custom_programs(self):
+        """Сохранение пользовательских программ в JSON"""
+        config_file = os.path.join(PROGRAMS_DIR, 'custom_programs.json')
+        try:
+            with open(config_file, 'w', encoding='utf-8') as f:
+                json.dump(self.custom_programs, f, ensure_ascii=False, indent=2)
+        except Exception as e:
+            self.logmsg(f'Ошибка сохранения пользовательских программ: {e}')
+
+    def refresh_program_list(self):
+        """Обновление списка программ"""
+        self.list.clear()
+        # Стандартные программы
+        for name in PROGRAMS_CONFIG.keys():
+            self.list.addItem(name)
+        # Пользовательские программы
+        for name in self.custom_programs.keys():
+            item = QListWidgetItem(f"⭐ {name}")
+            item.setData(Qt.UserRole, "custom")  # Помечаем как пользовательскую
+            self.list.addItem(item)
+
+    def add_custom_program(self):
+        """Добавление пользовательской программы"""
+        name, ok = QInputDialog.getText(self, 'Добавить программу', 'Название программы:')
+        if not ok or not name:
+            return
+            
+        url, ok = QInputDialog.getText(self, 'URL программы', 'URL для скачивания:')
+        if not ok or not url:
+            return
+            
+        launch_file, ok = QInputDialog.getText(self, 'Исполняемый файл', 'Имя запускаемого файла:')
+        if not ok or not launch_file:
+            return
+            
+        is_zip = QMessageBox.question(self, 'Тип файла', 'Это ZIP-архив?', 
+                                    QMessageBox.Yes | QMessageBox.No) == QMessageBox.Yes
+        
+        # Сохраняем программу
+        self.custom_programs[name] = {
+            'url': url,
+            'launch': launch_file,
+            'zip': is_zip
+        }
+        self.save_custom_programs()
+        self.refresh_program_list()
+        self.logmsg(f'Добавлена пользовательская программа: {name}')
+
+    def remove_custom_program(self):
+        """Удаление пользовательской программы"""
+        item = self.list.currentItem()
+        if not item:
+            return
+            
+        name = item.text().replace('⭐ ', '')
+        if name not in self.custom_programs:
+            QMessageBox.information(self, 'Ошибка', 'Выберите пользовательскую программу для удаления')
+            return
+            
+        reply = QMessageBox.question(self, 'Подтверждение', 
+                                   f'Удалить программу "{name}"?',
+                                   QMessageBox.Yes | QMessageBox.No)
+        if reply == QMessageBox.Yes:
+            del self.custom_programs[name]
+            self.save_custom_programs()
+            self.refresh_program_list()
+            self.logmsg(f'Удалена пользовательская программа: {name}')
+
+    def get_program_config(self, name):
+        """Получение конфигурации программы (стандартной или пользовательской)"""
+        if name in PROGRAMS_CONFIG:
+            return PROGRAMS_CONFIG[name]
+        elif name.replace('⭐ ', '') in self.custom_programs:
+            return self.custom_programs[name.replace('⭐ ', '')]
+        return None
+
+    def logmsg(self,s): self.log.append(s)
+
+    def _on_progress(self, downloaded, total):
+        if total and total>0:
+            perc = int(downloaded*100/total)
+        else:
+            perc = 0
+        self.floating.bar.setValue(perc)
+        total_kb = str(total // 1024) if total else "?"
+        self.floating.lbl.setText(f'Загрузка: {perc}% ({downloaded//1024} KB / {total_kb} KB)')
+        self.floating.show_progress()
+        self.floating.update_pos(self.mainwin)
+
+    def _on_finished(self, msg):
+        self.floating.hide()
+        self.logmsg(msg)
+        QMessageBox.information(self, 'Download', msg)
+
+    def start_download(self):
+        item = self.list.currentItem()
+        if not item: return
+        name = item.text()
+        cfg = self.get_program_config(name)
+        if not cfg or not cfg.get('url'):
+            QMessageBox.information(self,'Info','Нет URL для этой программы')
+            return
+        threading.Thread(target=self._download_thread, args=(name,cfg), daemon=True).start()
+
+    def _download_thread(self, name, cfg):
+        url = cfg['url']
+        dest_dir = os.path.join(PROGRAMS_DIR, name.replace('⭐ ', ''))
+        os.makedirs(dest_dir, exist_ok=True)
+        filename = os.path.basename(url.split('?')[0])
+        out_path = os.path.join(dest_dir, filename)
+        self.logmsg(f'Начинаю загрузку {name} -> {out_path}')
+        if requests is None:
+            self.progress_signals.finished.emit('requests не установлен')
+            return
+        try:
+            with requests.get(url, stream=True, timeout=60) as r:
+                r.raise_for_status()
+                total = int(r.headers.get('content-length') or 0)
+                downloaded = 0
+                with open(out_path, 'wb') as f:
+                    for chunk in r.iter_content(chunk_size=8192):
+                        if chunk:
+                            f.write(chunk)
+                            downloaded += len(chunk)
+                            self.progress_signals.progress.emit(downloaded, total)
+            if cfg.get('zip') and filename.lower().endswith('.zip'):
+                try:
+                    extract_dir = os.path.join(dest_dir, 'extracted')
+                    os.makedirs(extract_dir, exist_ok=True)
+                    with zipfile.ZipFile(out_path, 'r') as z:
+                        z.extractall(extract_dir)
+                    self.logmsg(f'Распаковано в {extract_dir}')
+                except Exception as e:
+                    self.logmsg(f'Ошибка распаковки: {e}')
+            self.progress_signals.finished.emit(f'{name} загружен успешно!')
+        except Exception as e:
+            self.progress_signals.finished.emit(f'Ошибка: {e}')
+
+    def run_selected(self):
+        item = self.list.currentItem()
+        if not item: return
+        name = item.text()
+        cfg = self.get_program_config(name)
+        if not cfg:
+            QMessageBox.information(self,'Info','Программа не найдена')
+            return
+            
+        dest = os.path.join(PROGRAMS_DIR, name.replace('⭐ ', ''))
+        launch_rel = cfg.get('launch')
+        if not launch_rel:
+            QMessageBox.information(self,'Info','Launch не задан')
+            return
+            
+        # Поиск исполняемого файла
+        candidate = None
+        for root, dirs, files in os.walk(dest):
+            for file in files:
+                if file.lower() == launch_rel.lower() or file.lower().endswith('.exe'):
+                    candidate = os.path.join(root, file)
+                    break
+            if candidate:
+                break
+                
+        if candidate and os.path.exists(candidate):
+            try:
+                subprocess.Popen([candidate], shell=False)
+                self.logmsg(f'Запущено {candidate}')
+            except Exception as e:
+                QMessageBox.critical(self,'Error',f'Не удалось запустить: {e}')
+        else:
+            QMessageBox.information(self,'Not found','Файл не найден. Сначала скачайте.')
+
+    def open_folder(self):
+        item = self.list.currentItem()
+        if not item: return
+        name = item.text(); dest = os.path.join(PROGRAMS_DIR, name.replace('⭐ ', ''))
+        if os.path.exists(dest):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(dest))
+        else:
+            QMessageBox.information(self,'Not found','Папка отсутствует.')
+
+class ProcessWorker(QObject):
+    finished = Signal(list)
+    error = Signal(str)
+    
+    def __init__(self):
+        super().__init__()
+        
+    def get_processes(self):
+        try:
+            processes = []
+            for proc in psutil.process_iter(['pid', 'name', 'memory_info', 'cpu_percent', 'status', 'username', 'nice']):
+                try:
+                    processes.append(proc.info)
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    continue
+            self.finished.emit(processes)
+        except Exception as e:
+            self.error.emit(str(e))
+
+class TaskManagerWidget(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.processes = {}
+        self.selected_pid = None
+        self.setup_ui()
+        self.refresh_timer = QTimer()
+        self.refresh_timer.timeout.connect(self.refresh_processes_threaded)
+        self.refresh_timer.start(3000)  # Обновление каждые 3 секунды
+        self.refresh_processes_threaded()
+
+    def setup_ui(self):
+        layout = QVBoxLayout(self)
+        
+        # Верхняя панель с кнопками
+        top_layout = QHBoxLayout()
+        self.btn_refresh = QPushButton('🔄 Обновить')
+        self.btn_refresh.clicked.connect(self.refresh_processes_threaded)
+        
+        self.btn_start_process = QPushButton('🚀 Запустить процесс')
+        self.btn_start_process.clicked.connect(self.start_process)
+        
+        self.process_input = QLineEdit()
+        self.process_input.setPlaceholderText('Введите команду для запуска...')
+        self.process_input.returnPressed.connect(self.start_process)
+        
+        top_layout.addWidget(self.btn_refresh)
+        top_layout.addWidget(QLabel('Запуск:'))
+        top_layout.addWidget(self.process_input)
+        top_layout.addWidget(self.btn_start_process)
+        
+        layout.addLayout(top_layout)
+        
+        # Таблица процессов
+        self.table = QTableWidget()
+        self.table.setColumnCount(7)
+        self.table.setHorizontalHeaderLabels(['PID', 'Имя', 'Память', 'CPU %', 'Статус', 'Пользователь', 'Приоритет'])
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        self.table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self.show_context_menu)
+        self.table.itemSelectionChanged.connect(self.on_selection_changed)
+        
+        layout.addWidget(self.table)
+        
+        # Лог операций
+        self.log = QTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setMaximumHeight(150)
+        layout.addWidget(self.log)
+
+    def logmsg(self, msg):
+        self.log.append(f"[{time.strftime('%H:%M:%S')}] {msg}")
+
+    def refresh_processes_threaded(self):
+        if not PSUTIL_AVAILABLE:
+            self.show_psutil_error()
+            return
+            
+        self.btn_refresh.setEnabled(False)
+        self.btn_refresh.setText('🔄 Обновление...')
+        
+        self.worker = ProcessWorker()
+        self.worker_thread = threading.Thread(target=self.worker.get_processes, daemon=True)
+        self.worker.finished.connect(self.on_processes_ready)
+        self.worker.error.connect(self.on_processes_error)
+        self.worker_thread.start()
+
+    def on_processes_ready(self, processes):
+        try:
+            self.table.setRowCount(len(processes))
+            
+            for row, info in enumerate(processes):
+                self.table.setItem(row, 0, QTableWidgetItem(str(info['pid'])))
+                self.table.setItem(row, 1, QTableWidgetItem(info['name']))
+                self.table.setItem(row, 2, QTableWidgetItem(f"{info['memory_info'].rss // 1024 // 1024} MB"))
+                self.table.setItem(row, 3, QTableWidgetItem(f"{info['cpu_percent']:.1f}"))
+                self.table.setItem(row, 4, QTableWidgetItem(info['status']))
+                self.table.setItem(row, 5, QTableWidgetItem(info['username'] or 'N/A'))
+                self.table.setItem(row, 6, QTableWidgetItem(str(info['nice'])))
+                
+                # Сохраняем процесс для контекстного меню
+                for col in range(self.table.columnCount()):
+                    item = self.table.item(row, col)
+                    if item:
+                        item.setData(Qt.UserRole, info['pid'])
+
+            self.processes = {info['pid']: info for info in processes}
+            self.logmsg(f"Обновлено {len(processes)} процессов")
+            
+        except Exception as e:
+            self.logmsg(f"Ошибка обновления таблицы: {e}")
+        finally:
+            self.btn_refresh.setEnabled(True)
+            self.btn_refresh.setText('🔄 Обновить')
+
+    def on_processes_error(self, error_msg):
+        self.logmsg(f"Ошибка получения процессов: {error_msg}")
+        self.btn_refresh.setEnabled(True)
+        self.btn_refresh.setText('🔄 Обновить')
+
+    def show_psutil_error(self):
+        self.table.setRowCount(1)
+        self.table.setItem(0, 0, QTableWidgetItem("Библиотека psutil не установлена!"))
+        self.table.setItem(0, 1, QTableWidgetItem("Установите: pip install psutil"))
+
+    def on_selection_changed(self):
+        selected = self.table.selectedItems()
+        if selected:
+            self.selected_pid = selected[0].data(Qt.UserRole)
+
+    def start_process(self):
+        command = self.process_input.text().strip()
+        if not command:
+            QMessageBox.warning(self, 'Ошибка', 'Введите команду для запуска')
+            return
+            
+        try:
+            if command.startswith('start '):
+                # Если команда начинается с 'start ', запускаем через shell
+                subprocess.Popen(command, shell=True)
+            else:
+                # Иначе запускаем напрямую
+                subprocess.Popen(command.split())
+                
+            self.process_input.clear()
+            self.logmsg(f"Запущен процесс: {command}")
+            self.refresh_processes_threaded()
+            
+        except Exception as e:
+            self.logmsg(f"Ошибка запуска процесса: {e}")
+            QMessageBox.critical(self, 'Ошибка', f'Не удалось запустить процесс: {e}')
+
+    def show_context_menu(self, position):
+        if not self.selected_pid:
+            return
+            
+        menu = QMenu(self)
+        
+        # Основные действия
+        menu.addAction('📊 Свойства', self.show_process_properties)
+        menu.addAction('❌ Завершить процесс', self.terminate_process)
+        menu.addAction('🛑 Завершить дерево процессов', self.terminate_process_tree)
+        menu.addSeparator()
+        
+        # Действия с приоритетом
+        priority_menu = menu.addMenu('🎯 Приоритет')
+        priority_menu.addAction('Низкий', lambda: self.set_priority(psutil.IDLE_PRIORITY_CLASS))
+        priority_menu.addAction('Ниже нормального', lambda: self.set_priority(psutil.BELOW_NORMAL_PRIORITY_CLASS))
+        priority_menu.addAction('Нормальный', lambda: self.set_priority(psutil.NORMAL_PRIORITY_CLASS))
+        priority_menu.addAction('Выше нормального', lambda: self.set_priority(psutil.ABOVE_NORMAL_PRIORITY_CLASS))
+        priority_menu.addAction('Высокий', lambda: self.set_priority(psutil.HIGH_PRIORITY_CLASS))
+        priority_menu.addAction('Реального времени', lambda: self.set_priority(psutil.REALTIME_PRIORITY_CLASS))
+        
+        menu.addSeparator()
+        
+        # Критичные действия
+        critical_menu = menu.addMenu('⚠️ Критические действия')
+        critical_menu.addAction('🌀 Заморозить процесс', self.suspend_process)
+        critical_menu.addAction('▶️ Возобновить процесс', self.resume_process)
+        critical_menu.addAction('💀 Сделать критическим', self.make_process_critical)
+        
+        menu.exec_(self.table.viewport().mapToGlobal(position))
+
+    def show_process_properties(self):
+        if not self.selected_pid:
+            return
+            
+        try:
+            proc = psutil.Process(self.selected_pid)
+            info = proc.as_dict(attrs=[
+                'name', 'pid', 'ppid', 'status', 'cpu_percent', 'memory_percent',
+                'create_time', 'username', 'exe', 'cwd', 'cmdline'
+            ])
+            
+            msg = f"""
+Имя: {info['name']}
+PID: {info['pid']}
+Родительский PID: {info['ppid']}
+Статус: {info['status']}
+CPU: {info['cpu_percent']}%
+Память: {info['memory_percent']:.1f}%
+Время создания: {time.ctime(info['create_time'])}
+Пользователь: {info['username']}
+Исполняемый файл: {info['exe'] or 'N/A'}
+Рабочая директория: {info['cwd'] or 'N/A'}
+Командная строка: {' '.join(info['cmdline']) if info['cmdline'] else 'N/A'}
+            """
+            
+            QMessageBox.information(self, 'Свойства процесса', msg)
+            self.logmsg(f"Просмотр свойств процесса PID {self.selected_pid}")
+            
+        except Exception as e:
+            self.logmsg(f"Ошибка получения свойств процесса: {e}")
+            QMessageBox.warning(self, 'Ошибка', f'Не удалось получить свойства: {e}')
+
+    def terminate_process(self):
+        if not self.selected_pid:
+            return
+            
+        reply = QMessageBox.question(self, 'Подтверждение', 
+                                   f'Завершить процесс PID {self.selected_pid}?',
+                                   QMessageBox.Yes | QMessageBox.No)
+        if reply == QMessageBox.Yes:
+            try:
+                proc = psutil.Process(self.selected_pid)
+                proc.terminate()
+                self.logmsg(f"Завершен процесс PID {self.selected_pid}")
+                self.refresh_processes_threaded()
+            except Exception as e:
+                self.logmsg(f"Ошибка завершения процесса: {e}")
+                QMessageBox.critical(self, 'Ошибка', f'Не удалось завершить процесс: {e}')
+
+    def terminate_process_tree(self):
+        if not self.selected_pid:
+            return
+            
+        reply = QMessageBox.question(self, 'Подтверждение', 
+                                   f'Завершить дерево процессов PID {self.selected_pid}?',
+                                   QMessageBox.Yes | QMessageBox.No)
+        if reply == QMessageBox.Yes:
+            try:
+                proc = psutil.Process(self.selected_pid)
+                for child in proc.children(recursive=True):
+                    child.terminate()
+                proc.terminate()
+                self.logmsg(f"Завершено дерево процессов PID {self.selected_pid}")
+                self.refresh_processes_threaded()
+            except Exception as e:
+                self.logmsg(f"Ошибка завершения дерева процессов: {e}")
+                QMessageBox.critical(self, 'Ошибка', f'Не удалось завершить дерево процессов: {e}')
+
+    def set_priority(self, priority):
+        if not self.selected_pid:
+            return
+            
+        try:
+            proc = psutil.Process(self.selected_pid)
+            proc.nice(priority)
+            self.logmsg(f"Установлен приоритет {priority} для PID {self.selected_pid}")
+            self.refresh_processes_threaded()
+        except Exception as e:
+            self.logmsg(f"Ошибка установки приоритета: {e}")
+            QMessageBox.critical(self, 'Ошибка', f'Не удалось изменить приоритет: {e}')
+
+    def suspend_process(self):
+        if not self.selected_pid:
+            return
+            
+        try:
+            proc = psutil.Process(self.selected_pid)
+            proc.suspend()
+            self.logmsg(f"Приостановлен процесс PID {self.selected_pid}")
+            self.refresh_processes_threaded()
+        except Exception as e:
+            self.logmsg(f"Ошибка приостановки процесса: {e}")
+            QMessageBox.critical(self, 'Ошибка', f'Не удалось заморозить процесс: {e}')
+
+    def resume_process(self):
+        if not self.selected_pid:
+            return
+            
+        try:
+            proc = psutil.Process(self.selected_pid)
+            proc.resume()
+            self.logmsg(f"Возобновлен процесс PID {self.selected_pid}")
+            self.refresh_processes_threaded()
+        except Exception as e:
+            self.logmsg(f"Ошибка возобновления процесса: {e}")
+            QMessageBox.critical(self, 'Ошибка', f'Не удалось возобновить процесс: {e}')
+
+    def make_process_critical(self):
+        if not self.selected_pid or not is_windows():
+            return
+            
+        reply = QMessageBox.warning(self, 'Внимание!', 
+                                  'Сделать процесс критическим? Это может привести к синему экрану при завершении процесса!',
+                                  QMessageBox.Yes | QMessageBox.No)
+        if reply == QMessageBox.Yes:
+            try:
+                # Используем Windows API для установки процесса как критического
+                kernel32 = ctypes.windll.kernel32
+                process_handle = kernel32.OpenProcess(0x1F0FFF, False, self.selected_pid)  # PROCESS_ALL_ACCESS
+                if process_handle:
+                    kernel32.SetProcessShutdownParameters(0x100, 0)  # Устанавливаем как критический
+                    kernel32.CloseHandle(process_handle)
+                    self.logmsg(f"Процесс PID {self.selected_pid} установлен как критический")
+                    QMessageBox.information(self, 'Успех', 'Процесс установлен как критический')
+                else:
+                    self.logmsg(f"Ошибка: не удалось открыть дескриптор процесса PID {self.selected_pid}")
+                    QMessageBox.critical(self, 'Ошибка', 'Не удалось открыть дескриптор процесса')
+            except Exception as e:
+                self.logmsg(f"Ошибка установки критического процесса: {e}")
+                QMessageBox.critical(self, 'Ошибка', f'Не удалось сделать процесс критическим: {e}')
+
+class AutostartWidget(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.log_messages = []
+        self.setup_ui()
+
+    def setup_ui(self):
+        v = QVBoxLayout(self)
+        v.setContentsMargins(5, 5, 5, 5)
+        
+        # Кнопка обновления всей автозагрузки
+        top_layout = QHBoxLayout()
+        self.btn_refresh_all = QPushButton('🔄 Обновить всю автозагрузку')
+        self.btn_refresh_all.clicked.connect(self.reload_all)
+        top_layout.addWidget(self.btn_refresh_all)
+        top_layout.addStretch()
+        v.addLayout(top_layout)
+        
+        self.tabs = QTabWidget()
+        v.addWidget(self.tabs)
+        
+        self.reload_registry_and_folders()
+
+        controls = QHBoxLayout()
+        self.btn_add_entry = QPushButton('➕ Добавить')
+        self.btn_add_entry.clicked.connect(self.add_to_startup_or_registry)
+        self.btn_backup = QPushButton('💾 Backup')
+        self.btn_backup.clicked.connect(self.backup_selected)
+        self.btn_remove = QPushButton('🗑 Удалить')
+        self.btn_remove.clicked.connect(self.remove_selected)
+        controls.addWidget(self.btn_add_entry)
+        controls.addWidget(self.btn_backup)
+        controls.addWidget(self.btn_remove)
+        v.addLayout(controls)
+
+        self.tasks_tab = QWidget()
+        self.tasks_layout = QVBoxLayout(self.tasks_tab)
+        self.btn_tasks_refresh = QPushButton('🔄 Обновить задачи')
+        self.btn_tasks_refresh.clicked.connect(self.show_tasks)
+        self.btn_create_task = QPushButton('➕ Создать задачу')
+        self.btn_create_task.clicked.connect(self.create_task_dialog)
+        self.tasks_out = QTextEdit()
+        self.tasks_out.setReadOnly(True)
+        self.tasks_layout.addWidget(self.btn_tasks_refresh)
+        self.tasks_layout.addWidget(self.btn_create_task)
+        self.tasks_layout.addWidget(self.tasks_out)
+        self.tabs.addTab(self.tasks_tab, 'Scheduler')
+        
+        # Лог операций
+        self.log = QTextEdit()
+        self.log.setReadOnly(True)
+        self.log.setMaximumHeight(150)
+        v.addWidget(self.log)
+        
+        self.show_tasks()
+
+    def logmsg(self, msg):
+        timestamp = time.strftime('%H:%M:%S')
+        self.log.append(f"[{timestamp}] {msg}")
+        self.log_messages.append(f"[{timestamp}] {msg}")
+
+    def reload_all(self):
+        self.logmsg("Обновление всей автозагрузки...")
+        self.reload_registry_and_folders()
+        self.show_tasks()
+        self.logmsg("Автозагрузка полностью обновлена")
+
+    def reload_registry_and_folders(self):
+        self.tabs.clear()
+        self.reg_data = read_autorun_registry()
+        
+        # Добавляем вкладки реестра
+        for keyname, (hive, path, vals) in self.reg_data.items():
+            tab = QWidget()
+            lay = QVBoxLayout(tab)
+            lw = QListWidget()
+            lw.setContextMenuPolicy(Qt.CustomContextMenu)
+            lw.customContextMenuRequested.connect(lambda pos, widget=lw, k=keyname, h=hive, p=path: self.on_list_context(pos, widget, k, h, p))
+            if vals is None:
+                lw.addItem('(нет доступа)')
+            else:
+                for name, val in vals.items():
+                    it = QListWidgetItem(f'{name} = {val}')
+                    it.setData(Qt.UserRole, ('reg', hive, path, name, val))
+                    it.setCheckState(Qt.Unchecked)
+                    lw.addItem(it)
+            lay.addWidget(lw)
+            self.tabs.addTab(tab, keyname)
+        
+        # Добавляем отдельные вкладки для каждой папки автозагрузки
+        folders = get_startup_folder_paths()
+        for nm, p in folders:
+            folder_tab = QWidget()
+            fl = QVBoxLayout(folder_tab)
+            folder_list = QListWidget()
+            folder_list.setContextMenuPolicy(Qt.CustomContextMenu)
+            folder_list.customContextMenuRequested.connect(lambda pos, folder_path=p: self.on_folder_context(pos, folder_path))
+            
+            # Заполняем список файлов в папке
+            if os.path.exists(p):
+                try:
+                    for file in os.listdir(p):
+                        file_path = os.path.join(p, file)
+                        if os.path.isfile(file_path):
+                            it = QListWidgetItem(f'{file} -> {file_path}')
+                            it.setData(Qt.UserRole, ('folder_file', p, file))
+                            it.setCheckState(Qt.Unchecked)
+                            folder_list.addItem(it)
+                except Exception as e:
+                    folder_list.addItem(f'Ошибка доступа: {e}')
+            else:
+                folder_list.addItem('Папка не существует')
+            
+            fl.addWidget(folder_list)
+            self.tabs.addTab(folder_tab, f'Startup: {nm}')
+
+    def on_list_context(self, pos, widget, keyname, hive, path):
+        """Контекстное меню для списков автозагрузки"""
+        menu = QMenu(self)
+        a_add = menu.addAction('➕ Добавить файл')
+        item = widget.itemAt(pos)
+        a_edit = None
+        a_run = None
+        if item and item.data(Qt.UserRole):
+            a_edit = menu.addAction('✏ Изменить значение')
+            a_run = menu.addAction('▶ Запустить')
+        
+        act = menu.exec_(widget.viewport().mapToGlobal(pos))
+        
+        if act == a_add:
+            self.add_file_to_registry(hive, path)
+        elif act == a_edit and item:
+            data = item.data(Qt.UserRole)
+            if data and data[0] == 'reg':
+                _, h, p, name, old_val = data
+                new_val, ok = QInputDialog.getText(self, 'Изменить значение', f'Новое значение для {name}:', text=old_val)
+                if ok and new_val:
+                    success, err = set_registry_value(h, p, name, new_val)
+                    if success:
+                        self.logmsg(f"Изменено значение реестра: {name} = {new_val}")
+                        QMessageBox.information(self, 'OK', 'Значение изменено!')
+                        self.reload_all()
+                    else:
+                        QMessageBox.critical(self, 'Error', f'Ошибка: {err}')
+        elif act == a_run and item:
+            data = item.data(Qt.UserRole)
+            if data and data[0] == 'reg':
+                _, h, p, name, val = data
+                try:
+                    if os.path.exists(val):
+                        subprocess.Popen([val], shell=False)
+                        self.logmsg(f"Запущен файл: {val}")
+                    else:
+                        QMessageBox.warning(self, 'Ошибка', f'Файл не существует: {val}')
+                except Exception as e:
+                    self.logmsg(f"Ошибка запуска файла: {e}")
+                    QMessageBox.critical(self, 'Ошибка', f'Не удалось запустить файл: {e}')
+
+    def on_folder_context(self, pos, folder_path):
+        """Контекстное меню для папки автозагрузки"""
+        menu = QMenu(self)
+        a_add = menu.addAction('➕ Добавить файл в эту папку')
+        a_open = menu.addAction('📂 Открыть папку')
+        act = menu.exec_(self.sender().viewport().mapToGlobal(pos))
+        
+        if act == a_add:
+            file, _ = QFileDialog.getOpenFileName(self, 'Выбрать файл')
+            if file:
+                try:
+                    dest = os.path.join(folder_path, os.path.basename(file))
+                    shutil.copy2(file, dest)
+                    self.logmsg(f"Файл скопирован в автозагрузку: {dest}")
+                    QMessageBox.information(self, 'OK', f'Файл скопирован: {dest}')
+                    self.reload_all()
+                except Exception as e:
+                    self.logmsg(f"Ошибка копирования файла: {e}")
+                    QMessageBox.critical(self, 'Error', str(e))
+        elif act == a_open:
+            if os.path.exists(folder_path):
+                QDesktopServices.openUrl(QUrl.fromLocalFile(folder_path))
+                self.logmsg(f"Открыта папка: {folder_path}")
+
+    def add_file_to_registry(self, hive, path):
+        """Добавить файл в реестр автозагрузки"""
+        name, ok = QInputDialog.getText(self, 'Имя записи', 'Введите имя записи:')
+        if not ok or not name: return
+        file, _ = QFileDialog.getOpenFileName(self, 'Выбрать файл')
+        if not file: return
+        
+        success, err = set_registry_value(hive, path, name, file)
+        if success:
+            self.logmsg(f"Добавлена запись в реестр: {name} = {file}")
+            QMessageBox.information(self, 'OK', f'Запись "{name}" добавлена!')
+            self.reload_all()
+        else:
+            self.logmsg(f"Ошибка добавления в реестр: {err}")
+            QMessageBox.critical(self, 'Error', f'Ошибка: {err}')
+
+    def add_to_startup_or_registry(self):
+        typ, ok = QInputDialog.getItem(self, 'Добавить', 'Добавить в:', ['Startup folder', 'Registry Run'], 0, False)
+        if not ok: return
+        if typ.startswith('Startup'):
+            file, _ = QFileDialog.getOpenFileName(self, 'Выбрать файл')
+            if not file: return
+            folders = get_startup_folder_paths()
+            if not folders:
+                QMessageBox.warning(self,'Error','Папки не найдены')
+                return
+            choices = [f'{n}: {p}' for n,p in folders]
+            choice, ok = QInputDialog.getItem(self,'Папка','Папка:', choices, 0, False)
+            if not ok: return
+            idx = choices.index(choice); target = folders[idx][1]
+            try:
+                dest = os.path.join(target, os.path.basename(file))
+                shutil.copy2(file, dest)
+                self.logmsg(f"Файл добавлен в автозагрузку: {dest}")
+                QMessageBox.information(self,'OK',f'Копия: {dest}')
+            except Exception as e:
+                self.logmsg(f"Ошибка добавления в автозагрузку: {e}")
+                QMessageBox.critical(self,'Error',str(e))
+            self.reload_all()
+        else:
+            name, ok = QInputDialog.getText(self,'Имя','Имя записи:')
+            if not ok or not name: return
+            path, ok = QInputDialog.getText(self,'Путь','Путь к файлу:')
+            if not ok or not path: return
+            hive_choice, ok = QInputDialog.getItem(self,'Hive','Где?', ['HKCU','HKLM'], 0, False)
+            if not ok: return
+            hive = winreg.HKEY_CURRENT_USER if hive_choice=='HKCU' else winreg.HKEY_LOCAL_MACHINE
+            reg_path = r"Software\Microsoft\Windows\CurrentVersion\Run"
+            try:
+                with winreg.OpenKey(hive, reg_path, 0, winreg.KEY_SET_VALUE) as k:
+                    winreg.SetValueEx(k, name, 0, winreg.REG_SZ, path)
+                self.logmsg(f"Добавлена запись в реестр автозагрузки: {name} = {path}")
+                QMessageBox.information(self,'OK','Добавлено!')
+            except Exception as e:
+                self.logmsg(f"Ошибка добавления в реестр: {e}")
+                QMessageBox.critical(self,'Error',str(e))
+            self.reload_all()
+
+    def backup_selected(self):
+        outdir = os.path.join(str(Path.home()), 'PSmile_autostart_backups')
+        os.makedirs(outdir, exist_ok=True)
+        errors = []
+        backup_count = 0
+        
+        for t in range(self.tabs.count()):
+            tab = self.tabs.widget(t)
+            for lw in tab.findChildren(QListWidget):
+                for i in range(lw.count()):
+                    it = lw.item(i)
+                    if it.checkState() == Qt.Checked:
+                        data = it.data(Qt.UserRole)
+                        if data and data[0]=='reg':
+                            _, hive, path, name, val = data
+                            ts = int(time.time())
+                            safe_path = path.replace("\\","_")
+                            fname = os.path.join(outdir, f'reg_{hive_short(hive)}_{safe_path}_{ts}.reg')
+                            ok,err = backup_registry_key(hive, path, fname)
+                            if ok:
+                                backup_count += 1
+                                self.logmsg(f"Создан backup: {fname}")
+                            else:
+                                errors.append((path,name,err))
+                                self.logmsg(f"Ошибка backup: {err}")
+        
+        if errors:
+            self.logmsg(f"Ошибки при backup: {errors}")
+            QMessageBox.warning(self,'Backup',f'Ошибки: {errors}')
+        else:
+            self.logmsg(f"Успешно создано {backup_count} backup'ов в {outdir}")
+            QMessageBox.information(self,'Backup',f'Saved to {outdir}')
+
+    def remove_selected(self):
+        errors = []
+        remove_count = 0
+        
+        for t in range(self.tabs.count()):
+            tab = self.tabs.widget(t)
+            for lw in tab.findChildren(QListWidget):
+                for i in range(lw.count()):
+                    it = lw.item(i)
+                    if it.checkState() == Qt.Checked:
+                        data = it.data(Qt.UserRole)
+                        if not data: continue
+                        if data[0]=='reg':
+                            _, hive, path, name, val = data
+                            ok,err = delete_registry_value(hive,path,name)
+                            if ok:
+                                remove_count += 1
+                                self.logmsg(f"Удалена запись реестра: {name}")
+                            else:
+                                errors.append((path,name,err))
+                                self.logmsg(f"Ошибка удаления: {err}")
+                        elif data[0]=='folder_file':
+                            folder_path, file = data[1], data[2]
+                            file_path = os.path.join(folder_path, file)
+                            try:
+                                os.remove(file_path)
+                                remove_count += 1
+                                self.logmsg(f"Удален файл автозагрузки: {file_path}")
+                            except Exception as e:
+                                errors.append((file_path, str(e)))
+                                self.logmsg(f"Ошибка удаления файла: {e}")
+        
+        if errors:
+            self.logmsg(f"Ошибки при удалении: {errors}")
+            QMessageBox.warning(self,'Remove',f'Ошибки: {errors}')
+        else:
+            self.logmsg(f"Успешно удалено {remove_count} элементов")
+            QMessageBox.information(self,'Remove','Удалено!')
+        self.reload_all()
+
+    def show_tasks(self):
+        self.logmsg("Обновление списка задач...")
+        self.tasks_out.clear()
+        result = query_schtasks()
+        self.tasks_out.append(result)
+        self.logmsg("Список задач обновлен")
+
+    def create_task_dialog(self):
+        name, ok = QInputDialog.getText(self, 'Task name', 'Имя:')
+        if not ok or not name: return
+        path, ok = QInputDialog.getText(self, 'Path', 'Путь:')
+        if not ok or not path: return
+        sched, ok = QInputDialog.getItem(self, 'Schedule', 'Расписание:', ['ONLOGON', 'DAILY'], 0, False)
+        if not ok: return
+        cmd = ['schtasks', '/Create', '/TN', name, '/TR', path, '/SC', sched, '/F']
+        try:
+            out = subprocess.check_output(cmd, stderr=subprocess.STDOUT, shell=False)
+            txt = out.decode('cp866', errors='replace')
+            self.logmsg(f"Создана задача: {name}")
+            QMessageBox.information(self,'OK', f'Создано: {txt}')
+            self.show_tasks()
+        except Exception as e:
+            self.logmsg(f"Ошибка создания задачи: {e}")
+            QMessageBox.critical(self,'Error', str(e))
+
+class BrowserWidget(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        
+        if not WEBENGINE_AVAILABLE:
+            layout.addWidget(QLabel('QWebEngine не установлен!\npip install PySide6-WebEngine'))
+            btn = QPushButton('Открыть Google в внешнем браузере')
+            btn.clicked.connect(lambda: webbrowser.open('https://www.google.ru'))
+            layout.addWidget(btn)
+            return
+        
+        # Toolbar с навигацией
+        toolbar = QToolBar()
+        toolbar.setMovable(False)
+        
+        self.back_btn = QPushButton('◀ Назад')
+        self.forward_btn = QPushButton('Вперёд ▶')
+        self.home_btn = QPushButton('🏠 Домой')
+        self.reload_btn = QPushButton('🔄')
+        
+        self.url_bar = QLineEdit()
+        self.url_bar.setPlaceholderText('Введите URL...')
+        self.url_bar.returnPressed.connect(self.navigate_to_url)
+        
+        # Кнопка для русскоязычных сайтов
+        self.ru_sites_btn = QPushButton('🇷🇺 Русские сайты')
+        self.ru_sites_btn.clicked.connect(self.show_russian_sites_menu)
+        
+        toolbar.addWidget(self.back_btn)
+        toolbar.addWidget(self.forward_btn)
+        toolbar.addWidget(self.home_btn)
+        toolbar.addWidget(self.reload_btn)
+        toolbar.addWidget(self.url_bar)
+        toolbar.addWidget(self.ru_sites_btn)
+        
+        layout.addWidget(toolbar)
+        
+        # WebView - стартовая страница Google.ru
+        self.browser = QWebEngineView()
+        self.browser.setUrl(QUrl('https://www.google.ru'))
+        self.browser.urlChanged.connect(self.update_url_bar)
+        
+        # Устанавливаем русский язык для поиска
+        self.browser.page().profile().setHttpAcceptLanguage("ru-RU,ru;q=0.9,en;q=0.8")
+        
+        # Подключаем кнопки
+        self.back_btn.clicked.connect(self.browser.back)
+        self.forward_btn.clicked.connect(self.browser.forward)
+        self.home_btn.clicked.connect(self.go_home)
+        self.reload_btn.clicked.connect(self.browser.reload)
+        
+        layout.addWidget(self.browser)
+
+    def go_home(self):
+        """Переход на домашнюю страницу (Google.ru)"""
+        self.browser.setUrl(QUrl('https://www.google.ru'))
+
+    def show_russian_sites_menu(self):
+        """Меню популярных русскоязычных сайтов"""
+        menu = QMenu(self)
+        
+        sites = [
+            ('Google', 'https://www.google.ru'),
+            ('Яндекс', 'https://yandex.ru'),
+            ('ВКонтакте', 'https://vk.com'),
+            ('Одноклассники', 'https://ok.ru'),
+            ('Майл.ру', 'https://mail.ru'),
+            ('Рамблер', 'https://rambler.ru'),
+            ('Госуслуги', 'https://gosuslugi.ru'),
+            ('Яндекс.Музыка', 'https://music.yandex.ru'),
+            ('Кинопоиск', 'https://kinopoisk.ru'),
+            ('Avito', 'https://avito.ru'),
+            ('Wildberries', 'https://wildberries.ru'),
+        ]
+        
+        for name, url in sites:
+            action = menu.addAction(name)
+            action.triggered.connect(lambda checked, u=url: self.browser.setUrl(QUrl(u)))
+        
+        menu.exec_(self.ru_sites_btn.mapToGlobal(self.ru_sites_btn.rect().bottomLeft()))
+
+    def navigate_to_url(self):
+        url = self.url_bar.text()
+        if not url.startswith('http'):
+            url = 'https://' + url
+        self.browser.setUrl(QUrl(url))
+
+    def update_url_bar(self, url):
+        self.url_bar.setText(url.toString())
+
+class AIWidget(QWidget):
+    def __init__(self,parent=None):
+        super().__init__(parent)
+        v=QVBoxLayout(self)
+        v.setContentsMargins(5, 5, 5, 5)
+        self.key = QLineEdit(); self.key.setPlaceholderText('Mistral API Key')
+        if DEFAULT_MISTRAL_API_KEY:
+            self.key.setText(DEFAULT_MISTRAL_API_KEY)
+        self.chat = QTextEdit(); self.chat.setReadOnly(True)
+        self.input = QLineEdit(); self.input.setPlaceholderText('Введите сообщение')
+        self.btn = QPushButton('📤 Отправить'); self.btn.clicked.connect(self.send)
+        v.addWidget(self.key); v.addWidget(self.chat); v.addWidget(self.input); v.addWidget(self.btn)
+
+    def appendc(self,who,text): self.chat.append(f'<b>{who}:</b> {text}\n')
+
+    def send(self):
+        key=self.key.text().strip() or DEFAULT_MISTRAL_API_KEY
+        msg=self.input.text().strip()
+        if not key or not msg:
+            QMessageBox.information(self,'Error','Требуется ключ и сообщение')
+            return
+        self.appendc('Me',msg); self.input.clear()
+        threading.Thread(target=self._call, args=(key,msg), daemon=True).start()
+
+    def _call(self,key,msg):
+        if MISTRAL_AVAILABLE:
+            try:
+                client = Mistral(api_key=key)
+                messages = [
+                    {"role":"system","content":"Отвечай на русском языке."},
+                    {"role":"user","content":msg}
+                ]
+                resp = client.chat.complete(model='mistral-medium-latest', messages=messages)
+                out = None
+                if isinstance(resp, dict):
+                    ch = resp.get('choices')
+                    if ch and len(ch)>0:
+                        msgobj = ch[0].get('message')
+                        if msgobj: out = msgobj.get('content')
+                else:
+                    choices = getattr(resp,'choices',None)
+                    if choices and len(choices)>0:
+                        msgobj = getattr(choices[0],'message',None)
+                        if msgobj: out = getattr(msgobj,'content', None)
+                if out is None: out = '(пустой ответ)'
+                self.appendc('AI', out)
+                return
+            except Exception as e:
+                self.appendc('AI', f'Ошибка: {e}')
+        else:
+            self.appendc('System','Mistral SDK не установлен')
+
+class ExpertWidget(QWidget):
+    def __init__(self,parent=None):
+        super().__init__(parent)
+        v=QVBoxLayout(self)
+        v.setContentsMargins(5, 5, 5, 5)
+        v.addWidget(QLabel('<b>🔧 Инструменты эксперта</b>'))
+        
+        # Группа восстановления ассоциаций
+        assoc_group = QFrame()
+        assoc_group.setFrameStyle(QFrame.StyledPanel)
+        assoc_layout = QVBoxLayout(assoc_group)
+        assoc_layout.addWidget(QLabel('<b>🔗 Восстановление ассоциаций файлов</b>'))
+        
+        b_restore_assoc_full = QPushButton('🔄 Полное восстановление ассоциаций')
+        b_restore_assoc_full.clicked.connect(self.restore_associations_full)
+        
+        b_restore_txt = QPushButton('📄 Восстановить .txt')
+        b_restore_txt.clicked.connect(lambda: self.restore_specific_association('.txt'))
+        
+        b_restore_exe = QPushButton('⚙️ Восстановить .exe')
+        b_restore_exe.clicked.connect(lambda: self.restore_specific_association('.exe'))
+        
+        b_restore_jpg = QPushButton('🖼 Восстановить .jpg/.png')
+        b_restore_jpg.clicked.connect(self.restore_image_associations)
+        
+        assoc_layout.addWidget(b_restore_assoc_full)
+        assoc_layout.addWidget(b_restore_txt)
+        assoc_layout.addWidget(b_restore_exe)
+        assoc_layout.addWidget(b_restore_jpg)
+        
+        # Группа управления питанием
+        power_group = QFrame()
+        power_group.setFrameStyle(QFrame.StyledPanel)
+        power_layout = QVBoxLayout(power_group)
+        power_layout.addWidget(QLabel('<b>⚡ Управление питанием</b>'))
+        
+        b_restore_power = QPushButton('🔧 Восстановить параметры выключения')
+        b_restore_power.clicked.connect(self.restore_power_settings)
+        
+        b_shutdown_fix = QPushButton('🛠 Исправить проблемы выключения')
+        b_shutdown_fix.clicked.connect(self.fix_shutdown_issues)
+        
+        b_reboot = QPushButton('🔄 Перезагрузить ПК')
+        b_reboot.clicked.connect(lambda: self.confirm_and_run('restart'))
+        
+        b_shutdown = QPushButton('⏻ Выключить ПК')
+        b_shutdown.clicked.connect(lambda: self.confirm_and_run('shutdown'))
+        
+        power_layout.addWidget(b_restore_power)
+        power_layout.addWidget(b_shutdown_fix)
+        power_layout.addWidget(b_reboot)
+        power_layout.addWidget(b_shutdown)
+        
+        v.addWidget(assoc_group)
+        v.addWidget(power_group)
+        
+        self.log = QTextEdit()
+        self.log.setReadOnly(True)
+        v.addWidget(self.log)
+
+    def restore_associations_full(self):
+        """Полное восстановление ассоциаций файлов"""
+        if not is_windows():
+            QMessageBox.information(self,'Info','Windows-only')
+            return
+        
+        commands = [
+            # Восстановление базовых ассоциаций
+            'assoc .txt=txtfile',
+            'assoc .exe=exefile', 
+            'assoc .lnk=lnkfile',
+            'assoc .bat=batfile',
+            'assoc .cmd=cmdfile',
+            'assoc .jpg=jpegfile',
+            'assoc .jpeg=jpegfile',
+            'assoc .png=pngfile',
+            'assoc .bmp=bmpfile',
+            'assoc .doc=Word.Document.8',
+            'assoc .docx=Word.Document.12',
+            'assoc .xls=Excel.Sheet.8',
+            'assoc .xlsx=Excel.Sheet.12',
+            'assoc .ppt=PowerPoint.Show.8',
+            'assoc .pptx=PowerPoint.Show.12',
+            'assoc .pdf=AcroExch.Document',
+            'assoc .zip=CompressedFolder',
+            'assoc .rar=WinRAR',
+            'assoc .mp3=mp3file',
+            'assoc .mp4=mp4file',
+            'assoc .avi=avifile',
+            'assoc .mkv=mkvfile',
+            
+            # Восстановление ftype
+            'ftype txtfile=%SystemRoot%\\system32\\NOTEPAD.EXE %%1',
+            'ftype exefile="%%1" %%*',
+            'ftype batfile="%%1" %%*',
+            'ftype cmdfile="%%1" %%*',
+        ]
+        
+        success_count = 0
+        for cmd in commands:
+            try:
+                result = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+                if result.returncode == 0:
+                    success_count += 1
+                    self.log.append(f'✅ {cmd}')
+                else:
+                    self.log.append(f'❌ {cmd}: {result.stderr}')
+            except Exception as e:
+                self.log.append(f'❌ {cmd}: {e}')
+        
+        # Сброс кэша иконок
+        self.rebuild_icons()
+        
+        QMessageBox.information(self, 'Готово', 
+                              f'Восстановлено {success_count}/{len(commands)} ассоциаций.\nПерезапустите проводник или перезагрузите ПК.')
+
+    def restore_specific_association(self, extension):
+        """Восстановление конкретной ассоциации"""
+        if not is_windows():
+            return
+            
+        associations = {
+            '.txt': ('assoc .txt=txtfile', 'ftype txtfile=%SystemRoot%\\system32\\NOTEPAD.EXE %%1'),
+            '.exe': ('assoc .exe=exefile', 'ftype exefile="%%1" %%*'),
+        }
+        
+        if extension in associations:
+            for cmd in associations[extension]:
+                try:
+                    subprocess.run(cmd, shell=True, check=True)
+                    self.log.append(f'✅ {cmd}')
+                except Exception as e:
+                    self.log.append(f'❌ {cmd}: {e}')
+            
+            self.rebuild_icons()
+            QMessageBox.information(self, 'Готово', f'Ассоциация {extension} восстановлена')
+
+    def restore_image_associations(self):
+        """Восстановление ассоциаций изображений"""
+        if not is_windows():
+            return
+            
+        commands = [
+            'assoc .jpg=jpegfile',
+            'assoc .jpeg=jpegfile', 
+            'assoc .png=pngfile',
+            'assoc .bmp=bmpfile',
+            'assoc .gif=giffile',
+            'assoc .tiff=tifffile',
+        ]
+        
+        for cmd in commands:
+            try:
+                subprocess.run(cmd, shell=True, check=True)
+                self.log.append(f'✅ {cmd}')
+            except Exception as e:
+                self.log.append(f'❌ {cmd}: {e}')
+        
+        self.rebuild_icons()
+        QMessageBox.information(self, 'Готово', 'Ассоциации изображений восстановлены')
+
+    def restore_power_settings(self):
+        """Восстановление параметров выключения"""
+        if not is_windows():
+            QMessageBox.information(self,'Info','Windows-only')
+            return
+            
+        try:
+            # Сброс таймеров выключения
+            subprocess.run(['shutdown', '/a'], shell=True)
+            
+            # Восстановление настроек питания через powercfg
+            commands = [
+                'powercfg -restoredefaultschemes',
+                'powercfg -setactive 381b4222-f694-41f0-9685-ff5bb260df2e',  # Сбалансированная схема
+                'powercfg -h off',  # Отключение гибернации
+            ]
+            
+            for cmd in commands:
+                try:
+                    result = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+                    if result.returncode == 0:
+                        self.log.append(f'✅ {cmd}')
+                    else:
+                        self.log.append(f'⚠️ {cmd}: {result.stderr}')
+                except Exception as e:
+                    self.log.append(f'❌ {cmd}: {e}')
+            
+            # Восстановление реестра питания
+            reg_commands = [
+                # Удаление запретов на выключение
+                'reg delete "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power" /v "Heuristics" /f',
+                # Сброс таймаутов
+                'reg delete "HKCU\\Control Panel\\Desktop" /v "AutoEndTasks" /f',
+                'reg add "HKCU\\Control Panel\\Desktop" /v "AutoEndTasks" /t REG_SZ /d "1" /f',
+                'reg delete "HKCU\\Control Panel\\Desktop" /v "WaitToKillAppTimeout" /f', 
+                'reg add "HKCU\\Control Panel\\Desktop" /v "WaitToKillAppTimeout" /t REG_SZ /d "5000" /f',
+                'reg delete "HKCU\\Control Panel\\Desktop" /v "HungAppTimeout" /f',
+                'reg add "HKCU\\Control Panel\\Desktop" /v "HungAppTimeout" /t REG_SZ /d "5000" /f',
+            ]
+            
+            for cmd in reg_commands:
+                try:
+                    result = subprocess.run(cmd, shell=True, capture_output=True, text=True)
+                    if result.returncode == 0:
+                        self.log.append(f'✅ {cmd}')
+                    else:
+                        self.log.append(f'⚠️ {cmd}: {result.stderr}')
+                except Exception as e:
+                    self.log.append(f'❌ {cmd}: {e}')
+            
+            QMessageBox.information(self, 'Готово', 'Параметры выключения восстановлены')
+            
+        except Exception as e:
+            QMessageBox.critical(self, 'Ошибка', f'Не удалось восстановить параметры: {e}')
+
+    def fix_shutdown_issues(self):
+        """Исправление проблем с выключением"""
+        if not is_windows():
+            return
+            
+        try:
+            # Остановка проблемных служб
+            services = ['OneSync', 'OneSyncSvc', 'MessagingService', 'WpnService']
+            for service in services:
+                try:
+                    subprocess.run(['net', 'stop', service, '/y'], shell=True)
+                    self.log.append(f'✅ Остановлена служба: {service}')
+                except:
+                    self.log.append(f'⚠️ Не удалось остановить: {service}')
+            
+            # Очистка временных файлов
+            temp_dirs = [
+                os.getenv('TEMP'),
+                os.getenv('WINDIR') + '\\Temp',
+                os.getenv('LOCALAPPDATA') + '\\Temp'
+            ]
+            
+            for temp_dir in temp_dirs:
+                if temp_dir and os.path.exists(temp_dir):
+                    try:
+                        for file in os.listdir(temp_dir):
+                            try:
+                                file_path = os.path.join(temp_dir, file)
+                                if os.path.isfile(file_path):
+                                    os.remove(file_path)
+                            except:
+                                pass
+                        self.log.append(f'✅ Очищена папка: {temp_dir}')
+                    except Exception as e:
+                        self.log.append(f'⚠️ Не удалось очистить {temp_dir}: {e}')
+            
+            QMessageBox.information(self, 'Готово', 'Проблемы выключения исправлены')
+            
+        except Exception as e:
+            QMessageBox.critical(self, 'Ошибка', f'Не удалось исправить проблемы: {e}')
+
+    def rebuild_icons(self):
+        if not is_windows():
+            QMessageBox.information(self,'Info','Windows-only'); return
+        try:
+            subprocess.call(['taskkill','/IM','explorer.exe','/F'])
+            l = os.path.join(os.getenv('LOCALAPPDATA') or '','IconCache.db')
+            try:
+                if os.path.exists(l): os.remove(l)
+            except: pass
+            subprocess.Popen(['explorer.exe'])
+            self.log.append('Кэш иконок удалён и Explorer перезапущен')
+        except Exception as e:
+            self.log.append(str(e))
+
+    def confirm_and_run(self, what):
+        if what=='restart':
+            ok = QMessageBox.question(self,'Подтверждение','Перезагрузить?')==QMessageBox.Yes
+            if ok: subprocess.Popen(['shutdown','/r','/t','0'])
+        elif what=='shutdown':
+            ok = QMessageBox.question(self,'Подтверждение','Выключить?')==QMessageBox.Yes
+            if ok: subprocess.Popen(['shutdown','/s','/t','0'])
+
+class SettingsWidget(QWidget):
+    def __init__(self, mainwin=None):
+        super().__init__(mainwin)
+        self.main = mainwin
+        v = QVBoxLayout(self)
+        v.setContentsMargins(5, 5, 5, 5)
+        v.addWidget(QLabel('<b>⚙ Настройки</b>'))
+        h1 = QHBoxLayout()
+        h1.addWidget(QLabel('Тема:'))
+        self.cmb_theme = QComboBox(); self.cmb_theme.addItems(['Dark','Light'])
+        self.cmb_theme.currentIndexChanged.connect(self.apply_theme)
+        h1.addWidget(self.cmb_theme)
+        v.addLayout(h1)
+        v.addStretch()
+
+    def apply_theme(self):
+        t = self.cmb_theme.currentText()
+        if t == 'Dark':
+            qss = """
+            QWidget { background: #1e1e1e; color: #cccccc; }
+            QPushButton { 
+                background: #0e639c; 
+                color: white; 
+                border: none; 
+                border-radius: 4px; 
+                padding: 8px 16px;
+                font-weight: bold;
+            }
+            QPushButton:hover { background: #1177bb; }
+            QTextEdit, QLineEdit, QListWidget { 
+                background: #252526; 
+                color: #cccccc; 
+                border: 1px solid #3e3e42;
+                padding: 4px;
+            }
+            QTabWidget::pane { border: 1px solid #3e3e42; }
+            QTabBar::tab { 
+                background: #2d2d30; 
+                color: #cccccc; 
+                padding: 8px 12px;
+                border: 1px solid #3e3e42;
+            }
+            QTabBar::tab:selected { 
+                background: #0e639c; 
+                color: white;
+            }
+            """
+            QApplication.instance().setStyleSheet(qss)
+        else:
+            QApplication.instance().setStyleSheet("")
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle(APP_TITLE)
+        self.resize(1400, 900)
+        
+        tabs = QTabWidget()
+        tabs.setTabPosition(QTabWidget.West)
+        
+        self.programs = ProgramsWidget(self)
+        self.filemgr = FileManagerWidget()
+        self.autostart = AutostartWidget()
+        self.ai = AIWidget()
+        self.browser = BrowserWidget()
+        self.expert = ExpertWidget()
+        self.settings = SettingsWidget(self)
+        self.task_manager = TaskManagerWidget()
+        
+        # Системные инструменты
+        self.system = QWidget()
+        sL = QVBoxLayout(self.system)
+        sL.setContentsMargins(10, 10, 10, 10)
+        sL.addWidget(QLabel('<b>🛠 Системные инструменты</b>'))
+        
+        # Кнопки с правильным запуском
+        btn_tm = QPushButton('📊 Task Manager')
+        btn_tm.clicked.connect(lambda: subprocess.Popen(['taskmgr'], shell=True) if is_windows() else None)
+        
+        btn_cmd = QPushButton('⌨ CMD')
+        btn_cmd.clicked.connect(lambda: subprocess.Popen(['start', 'cmd'], shell=True) if is_windows() else None)
+        
+        btn_ps = QPushButton('💻 PowerShell')
+        btn_ps.clicked.connect(lambda: subprocess.Popen(['start', 'powershell'], shell=True) if is_windows() else None)
+        
+        btn_services = QPushButton('⚙ Services')
+        btn_services.clicked.connect(lambda: subprocess.Popen(['services.msc'], shell=True) if is_windows() else None)
+        
+        btn_eventvwr = QPushButton('📋 Event Viewer')
+        btn_eventvwr.clicked.connect(lambda: subprocess.Popen(['eventvwr.msc'], shell=True) if is_windows() else None)
+        
+        btn_msconfig = QPushButton('🔧 MSConfig')
+        btn_msconfig.clicked.connect(lambda: subprocess.Popen(['msconfig'], shell=True) if is_windows() else None)
+        
+        btn_devmgmt = QPushButton('🖥 Device Manager')
+        btn_devmgmt.clicked.connect(lambda: subprocess.Popen(['devmgmt.msc'], shell=True) if is_windows() else None)
+        
+        btn_regedit = QPushButton('📝 Registry Editor')
+        btn_regedit.clicked.connect(lambda: subprocess.Popen(['regedit'], shell=True) if is_windows() else None)
+        
+        sL.addWidget(btn_tm)
+        sL.addWidget(btn_cmd)
+        sL.addWidget(btn_ps)
+        sL.addWidget(btn_services)
+        sL.addWidget(btn_eventvwr)
+        sL.addWidget(btn_msconfig)
+        sL.addWidget(btn_devmgmt)
+        sL.addWidget(btn_regedit)
+        sL.addStretch()
+        
+        self.author = QWidget()
+        aL = QVBoxLayout(self.author)
+        t = QTextEdit()
+        t.setReadOnly(True)
+        t.setHtml('<h2>📝 Автор</h2><p><b>MrMaksimPris</b></p><p>Улучшено с помощью Claude AI, Gemini, ChatGPT, DeepSeek</p><p>Версия: 2.0</p>')
+        aL.addWidget(t)
+        
+        tabs.addTab(self.programs, '📥 Программы')
+        tabs.addTab(self.filemgr, '📁 Файлы')
+        tabs.addTab(self.autostart, '🚀 Автозагрузка')
+        tabs.addTab(self.ai, '🤖 ИИ')
+        tabs.addTab(self.browser, '🌐 Браузер')
+        tabs.addTab(self.task_manager, '⚙️ Диспетчер задач')
+        tabs.addTab(self.system, '🛠 Системные')
+        tabs.addTab(self.expert, '🔧 Эксперт')
+        tabs.addTab(self.settings, '⚙ Настройки')
+        tabs.addTab(self.author, 'ℹ О программе')
+        
+        self.setCentralWidget(tabs)
+
+def main():
+    app = QApplication(sys.argv)
+    app.setStyle('Fusion')
+    
+    # Устанавливаем темную тему по умолчанию
+    dark_qss = """
+    QWidget { background: #1e1e1e; color: #cccccc; }
+    QPushButton { 
+        background: #0e639c; 
+        color: white; 
+        border: none; 
+        border-radius: 4px; 
+        padding: 8px 16px;
+        font-weight: bold;
+    }
+    QPushButton:hover { background: #1177bb; }
+    QTextEdit, QLineEdit, QListWidget { 
+        background: #252526; 
+        color: #cccccc; 
+        border: 1px solid #3e3e42;
+        padding: 4px;
+    }
+    QTabWidget::pane { border: 1px solid #3e3e42; }
+    QTabBar::tab { 
+        background: #2d2d30; 
+        color: #cccccc; 
+        padding: 8px 12px;
+        border: 1px solid #3e3e42;
+    }
+    QTabBar::tab:selected { 
+        background: #0e639c; 
+        color: white;
+    }
+    QTableWidget {
+        background: #252526;
+        color: #cccccc;
+        gridline-color: #3e3e42;
+    }
+    QHeaderView::section {
+        background: #2d2d30;
+        color: #cccccc;
+        padding: 4px;
+        border: 1px solid #3e3e42;
+    }
+    QProgressBar {
+        border: 1px solid #3e3e42;
+        border-radius: 4px;
+        text-align: center;
+        background: #252526;
+    }
+    QProgressBar::chunk {
+        background: #0e639c;
+        border-radius: 3px;
+    }
+    """
+    app.setStyleSheet(dark_qss)
+    
+    mw = MainWindow()
+    mw.show()
+    sys.exit(app.exec())
+
+if __name__ == '__main__':
+    main()
